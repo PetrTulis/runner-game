@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Runner</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#111; overflow:hidden; font-family:sans-serif; touch-action:none; }
+  canvas { display:block; margin:0 auto; background:#2a2a3a; }
+  #ui { position:absolute; top:10px; left:10px; color:#fff; font-size:22px; font-weight:bold; text-shadow:1px 1px 3px #000; }
+  #overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.55); color:#fff; font-size:28px; text-align:center; flex-direction:column; gap:16px; }
+  #overlay button { padding:12px 28px; font-size:20px; border:none; border-radius:8px; background:#ff6a00; color:#fff; cursor:pointer; }
+  #overlay button:active { transform:scale(.95); }
+  .hint { font-size:14px; opacity:.8; }
+</style>
+</head>
+<body>
+<div id="ui">Skóre: <span id="score">0</span></div>
+<canvas id="c"></canvas>
+<div id="overlay">
+  <div>🏃 RUNNER</div>
+  <button id="startBtn">Hrát</button>
+  <div class="hint">Šipky ← → pro změnu pruhu<br>Šipka nahoru nebo mezerník pro skok<br>Na mobilu: klepni vlevo / vpravo / nahoru</div>
+</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score);
+const overlay = document.getElementById('overlay);
+const startBtn = document.getElementById('startBtn);
+
+let W, H, lanes, laneW, groundY;
+function resize() {
+  W = Math.min(window.innerWidth, 480);
+  H = window.innerHeight;
+  canvas.width = W; canvas.height = H;
+  lanes = 3;
+  laneW = W / lanes;
+  groundY = H - 90;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// --- Game state ---
+let running = false, gameOver = false;
+let score = 0, speed = 6, spawnTimer = 0, spawnInterval = 90;
+let player, obstacles = [], particles = [];
+
+const PLAYER = { w: 40, h: 70 };
+const OBST = {
+  train:  { w: 70, h: 50, color:'#c0392b', name:'vlak' },
+  barrier:{ w: 60, h: 35, color:'#f39c12', name:'bariéra' },
+  cone:   { w: 30, h: 30, color:'#e67e22', name:'kužel' },
+  box:    { w: 40, h: 40, color:'#8e44ad', name:'krabice' },
+  lowBar: { w: 80, h: 18, color:'#e74c3c', name:'nízká lať' },
+};
+
+function reset() {
+  score = 0; speed = 6; spawnTimer = 0; spawnInterval = 90;
+  obstacles = []; particles = [];
+  player = { lane: 1, x: 0, y: groundY - PLAYER.h, vy: 0, jumping: false, ducking: false, inv: 0 };
+  gameOver = false;
+  scoreEl.textContent = '0';
+}
+
+function spawnObstacle() {
+  const types = ['train','barrier','cone','box','lowBar'];
+  const pool = speed > 9 ? types : types.filter(t => t !== 'lowBar);
+  const t = pool[Math.floor(Math.random()*pool.length)];
+  const o = OBST[t];
+  let lane = Math.floor(Math.random()*lanes);
+  if (obstacles.length && obstacles[obstacles.length-1].lane === lane && obstacles[obstacles.length-1].x > W - 200) {
+    lane = (lane+1) % lanes;
+  }
+  obstacles.push({ type:t, lane, x: W + 20, y: groundY - o.h, w:o.w, h:o.h, color:o.color, passed:false });
+}
+
+function jump() {
+  if (player.jumping || player.ducking) return;
+  player.vy = -16; player.jumping = true;
+}
+function duck() { if (!player.jumping) player.ducking = true; }
+function unduck() { player.ducking = false; }
+
+// input
+document.addEventListener('keydown', e => {
+  if (!running && !gameOver) return;
+  if (e.key==='ArrowLeft')  { player.lane = Math.max(0, player.lane-1); }
+  if (e.key==='ArrowRight') { player.lane = Math.min(lanes-1, player.lane+1); }
+  if (e.key==='ArrowUp' || e.key===' ') { e.preventDefault(); jump(); }
+  if (e.key==='ArrowDown') duck();
+});
+document.addEventListener('keyup', e => { if (e.key==='ArrowDown') unduck(); });
+
+// touch: left third = left, right third = right, middle = jump
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (!running && !gameOver) return;
+  const x = e.touches[0].clientX;
+  if (x < W/3) player.lane = Math.max(0, player.lane-1);
+  else if (x > 2*W/3) player.lane = Math.min(lanes-1, player.lane+1);
+  else jump();
+}, {passive:false});
+
+function update() {
+  if (!running || gameOver) return;
+  score++;
+  scoreEl.textContent = score;
+  if (score % 200 === 0) { speed = Math.min(speed+0.5, 16); spawnInterval = Math.max(40, spawnInterval-2); }
+
+  // player physics
+  player.vy += 0.8;
+  player.y += player.vy;
+  if (player.y >= groundY - PLAYER.h) { player.y = groundY - PLAYER.h; player.vy = 0; player.jumping = false; }
+  const ph = player.ducking ? PLAYER.h*0.5 : PLAYER.h;
+  const py = player.ducking ? groundY - ph : player.y;
+
+  // obstacles
+  spawnTimer++;
+  if (spawnTimer >= spawnInterval) { spawnTimer = 0; spawnObstacle(); }
+  for (let i = obstacles.length-1; i >= 0; i--) {
+    const o = obstacles[i];
+    o.x -= speed;
+    if (o.x + o.w < 0) obstacles.splice(i,1);
+    // collision (AABB), skip if invincible
+    if (player.inv <= 0) {
+      const px = (player.lane+0.5)*laneW - PLAYER.w/2;
+      if (px < o.x + o.w && px + PLAYER.w > o.x && py < o.y + o.h && py + ph > o.y) {
+        // lowBar: only hurts if not ducking
+        if (o.type==='lowBar' && player.ducking) continue;
+        die();
+      }
+    }
+    if (!o.passed && o.x + o.w < (player.lane+0.5)*laneW) { o.passed = true; score += 10; scoreEl.textContent = score; }
+  }
+  if (player.inv > 0) player.inv--;
+
+  // particles
+  for (let i = particles.length-1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.vy += 0.3; p.life--;
+    if (p.life <= 0) particles.splice(i,1);
+  }
+}
+
+function die() {
+  gameOver = true; running = false;
+  for (let i=0;i<20;i++) particles.push({x:(player.lane+0.5)*laneW, y:groundY-30, vx:(Math.random()-.5)*6, vy:-Math.random()*6, life:40, color:'#ffcc00'});
+  overlay.style.display = 'flex';
+  overlay.querySelector('div').textContent = '💥 GAME OVER\nSkóre: ' + score;
+  startBtn.textContent = 'Zkusit znovu';
+}
+
+function draw() {
+  ctx.clearRect(0,0,W,H);
+  // sky gradient
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#4a6fa5'); g.addColorStop(1,'#2a2a3a);
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+  // sun
+  ctx.beginPath(); ctx.arc(W-60,60,30,0,7); ctx.fillStyle='#ffd166'; ctx.fill();
+  // ground
+  ctx.fillStyle='#3d3d4d'; ctx.fillRect(0,groundY,W,H-groundY);
+  ctx.fillStyle='#555';
+  for (let i=0;i<W;i+=40) ctx.fillRect(i - (score*speed%40), groundY, 20, 8);
+  // lane lines
+  ctx.strokeStyle='rgba(255,255,255,.15)'; ctx.lineWidth=2;
+  for (let i=1;i<lanes;i++) { ctx.beginPath(); ctx.moveTo(i*laneW,0); ctx.lineTo(i*laneW,groundY); ctx.stroke(); }
+
+  // obstacles
+  for (const o of obstacles) {
+    ctx.fillStyle = o.color;
+    const ox = o.x;
+    if (o.type==='train') {
+      ctx.fillRect(ox, o.y, o.w, o.h);
+      ctx.fillStyle='#922b21'; ctx.fillRect(ox+5,o.y-10,o.w-10,10);
+      ctx.fillStyle='#fff'; ctx.fillRect(ox+10,o.y+10,12,12); ctx.fillRect(ox+o.w-22,o.y+10,12,12);
+    } else if (o.type==='barrier') {
+      ctx.fillRect(ox, o.y, o.w, o.h);
+      ctx.fillStyle='#fff'; for(let i=0;i<o.w;i+=12) ctx.fillRect(ox+i,o.y,6,o.h);
+    } else if (o.type==='cone') {
+      ctx.beginPath(); ctx.moveTo(ox+o.w/2,o.y); ctx.lineTo(ox,o.y+o.h); ctx.lineTo(ox+o.w,o.y+o.h); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='#fff'; ctx.fillRect(ox+o.w/2-4,o.y+o.h-14,8,14);
+    } else if (o.type==='box') {
+      ctx.fillRect(ox,o.y,o.w,o.h);
+      ctx.fillStyle='rgba(0,0,0,.3)'; ctx.fillRect(ox,o.y,o.w,6);
+    } else if (o.type==='lowBar') {
+      ctx.fillRect(ox,o.y,o.w,o.h);
+      ctx.fillStyle='#c0392b'; ctx.fillRect(ox-5,o.y-15,10,15); ctx.fillRect(ox+o.w-5,o.y-15,10,15);
+    }
+  }
+
+  // player
+  const px = (player.lane+0.5)*laneW - PLAYER.w/2;
+  const ph = player.ducking ? PLAYER.h*0.5 : PLAYER.h;
+  const py = player.ducking ? groundY - ph : player.y;
+  ctx.globalAlpha = player.inv > 0 && Math.floor(player.inv/4)%2===0 ? 0.4 : 1;
+  // body
+  ctx.fillStyle = player.inv>0 ? '#7bed9f' : '#3498db';
+  ctx.fillRect(px, py, PLAYER.w, ph);
+  // head
+  ctx.fillStyle='#f5d0a9';
+  ctx.beginPath(); ctx.arc(px+PLAYER.w/2, py-12, 12, 0, 7); ctx.fill();
+  // legs animation
+  if (!player.jumping && !player.ducking) {
+    const leg = Math.sin(score*0.3)*8;
+    ctx.fillStyle='#2c3e50';
+    ctx.fillRect(px+6, py+ph, 10, 14+leg);
+    ctx.fillRect(px+PLAYER.w-16, py+ph, 10, 14-leg);
+  }
+  ctx.globalAlpha = 1;
+
+  // particles
+  for (const p of particles) {
+    ctx.globalAlpha = p.life/40;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+
+  // speed indicator
+  ctx.fillStyle='rgba(255,255,255,.5)'; ctx.font='14px sans-serif';
+  ctx.fillText('Rychlost: ' + speed.toFixed(1), 10, H-20);
+}
+
+function loop() {
+  update(); draw();
+  requestAnimationFrame(loop);
+}
+loop();
+
+startBtn.addEventListener('click', () => {
+  reset(); running = true; overlay.style.display = 'none';
+});
+
+// auto-start on first interaction if desired — keep button for clarity
+</script>
+</body>
+</html>
